@@ -53,7 +53,7 @@ form#play{display:grid;gap:16px}
 form#play[hidden]{display:none}
 form#play .main{min-height:64px;font-size:18px;border-radius:16px;box-shadow:0 10px 36px -10px rgba(124,58,237,.9)}
 .rule{color:var(--mute);font-size:15px}
-form#play.played .who{display:none}
+form#play.played .who,form#play.seen .who:first-child{display:none}
 .tops{display:grid;gap:8px;margin:24px 0 0;padding:18px 0 0;border-top:1px solid var(--line);list-style:none}
 .tops li{display:flex;justify-content:space-between;gap:12px;align-items:baseline}
 .tops b{font:600 17px/1.3 var(--head);color:var(--gold)}
@@ -422,7 +422,7 @@ let mine = null;
 function fail(msg, field) { $('playErr').textContent = msg; for (const i of ['name', 'phone']) $(i).setAttribute('aria-invalid', i === field); if (field) $(field).focus(); }
 function lock(on) { spinning = on; for (const i of ['spin', 'name', 'phone', 'openAdmin']) $(i).disabled = on; }
 const PHONE = 'Проверьте телефон: нужен мобильный номер из 11 цифр, например +7 701 000 00 00.';
-const WHY = {name: 'Введите имя.', phone: PHONE, used: 'Этот номер уже крутил колесо. Если приз ещё не забрали, назовите телефон администратору клуба.', many: 'Сейчас слишком много прокруток из вашей сети. Попробуйте через час.', empty: 'Все призы разыграны.', device: 'Обновите страницу и попробуйте ещё раз.'};
+const WHY = {name: 'Введите имя.', phone: PHONE, used: 'Этот номер уже крутил колесо. Если приз ещё не забрали, назовите телефон администратору клуба.', seen: 'С этого телефона уже крутили. Если это были не вы, попросите прокрутку у администратора клуба.', many: 'Сейчас слишком много прокруток из вашей сети. Попробуйте через час.', empty: 'Все призы разыграны.', device: 'Обновите страницу и попробуйте ещё раз.'};
 
 /* Номер устройства хранится в двух местах: пропадёт одно — восстановится из другого */
 const device = (() => {
@@ -434,12 +434,21 @@ const device = (() => {
   document.cookie = `${KEY}=${id}; max-age=34560000; path=${location.pathname}; SameSite=Lax`;
   return id;
 })();
+/* Признаки телефона: по ним и по сети сервер узнаёт его, если частный доступ или другой браузер стёр номер устройства */
+const look = (() => {
+  const u = navigator.userAgent, os = /iPhone|iPad|Android|Windows|Mac|Linux/.exec(u)?.[0] || '';
+  const v = (/iOS ([\d_.]+)/.exec(u) || /Version\/([\d.]+)/.exec(u) || /Chrome\/(\d+)/.exec(u) || /OS ([\d_]+)/.exec(u))?.[1].replace(/_/g, '.') || '';
+  return [os, v, Math.min(screen.width, screen.height), devicePixelRatio, Intl.DateTimeFormat().resolvedOptions().timeZone, navigator.language].join('|').slice(0, 120);
+})();
+let seen = false;
 function setMine(r) {
+  seen = !!r?.seen; if (seen) r = null;
+  $('play').classList.toggle('seen', seen);
   mine = r; $('play').classList.toggle('played', !!r);
-  $('spin').textContent = r ? 'Показать мой приз' : 'Айналдыру · Крутить';
-  $('rule').textContent = r ? 'С этого устройства уже крутили. Заберите приз в клубе.' : 'Одна прокрутка с устройства и на один номер. По телефону администратор найдёт ваш приз.';
+  $('spin').textContent = r || seen ? 'Показать мой приз' : 'Айналдыру · Крутить';
+  $('rule').textContent = r ? 'С этого устройства уже крутили. Заберите приз в клубе.' : seen ? 'С этого телефона уже крутили. Введите номер, с которым крутили, и мы покажем приз.' : 'Одна прокрутка с устройства и на один номер. По телефону администратор найдёт ваш приз.';
 }
-async function loadMine() { setMine(await api('mine', {p_device: device})); }
+async function loadMine() { setMine(await api('mine', {p_device: device, p_look: look})); }
 
 function play(r, own) {
   const gold = !!prize(r.pid)?.gold;
@@ -454,16 +463,18 @@ $('play').addEventListener('submit', async e => {
   e.preventDefault();
   if (spinning || $('win').open) return;
   const name = $('name').value.trim(), phone = $('phone').value;
-  if (!mine && !name) return fail(WHY.name, 'name');
+  if (!mine && !seen && !name) return fail(WHY.name, 'name');
   if (!mine && !/^(?:[78]?[79]\d{9})$/.test(phone.replace(/\D/g, ''))) return fail(PHONE, 'phone');
   fail(''); lock(true); $('spin').textContent = 'Секунду…';
   let r;
   /* приз выбирает база; если связь оборвалась, повтор с того же устройства покажет тот же приз */
-  try { r = await api('play', {p_name: name, p_phone: phone, p_device: device}); } catch { r = {err: 'net'}; }
-  lock(false); setMine(mine);
+  try { r = await api('play', {p_name: name, p_phone: phone, p_device: device, p_look: look}); } catch { r = {err: 'net'}; }
+  lock(false); setMine(seen ? {seen} : mine);
   if (r.err) {
     /* журнал начали заново: устройство снова может крутить */
-    if (mine && r.err === 'name') return setMine(null);
+    if (mine && r.err === 'phone') return setMine(null);
+    if (r.err === 'seen') setMine({seen: true});
+    if (seen && r.err === 'name') { setMine(null); return fail('', 'name'); }
     return fail(WHY[r.err] || NET, r.err === 'name' || r.err === 'phone' ? r.err : r.err === 'used' ? 'phone' : '');
   }
   if (r.again) { setMine(r); return showWin(r, false); }
